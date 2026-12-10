@@ -80,13 +80,26 @@ function mockSingleSchedule(spec: RuleSpec, completed: number = 0) {
   vi.mocked(isTrackingBudget).mockReturnValue(false);
 }
 
+beforeEach(() => {
+  vi.mocked(aqlQuery).mockResolvedValue({ data: [], dependencies: [] });
+});
+
 function mockSchedulesByName(
-  specsByName: Record<string, { spec: RuleSpec; completed?: number }>,
+  specsByName: Record<
+    string,
+    { spec: RuleSpec; completed?: number; stored?: string }
+  >,
 ) {
   const names = Object.keys(specsByName);
   const sidByName: Record<string, number> = Object.fromEntries(
     names.map((name, i) => [name, i + 1]),
   );
+  vi.mocked(aqlQuery).mockImplementation(async query => {
+    const state = 'serialize' in query ? query.serialize() : query;
+    const stored =
+      specsByName[names[Number(state.filterExpressions[0].id) - 1]]?.stored;
+    return { data: stored ? [{ next_date: stored }] : [], dependencies: [] };
+  });
   vi.mocked(db.first).mockImplementation(
     async (_q: string, params?: unknown[]) => {
       const name = (params as string[] | undefined)?.[0] ?? '';
@@ -829,6 +842,66 @@ describe('a category whose only sinking claims are [fixed]', () => {
   });
 });
 
+describe("last month's bill whose charge has not posted", () => {
+  const line = (name: string, fixed = false) =>
+    ({
+      type: 'schedule',
+      name,
+      fixed,
+      priority: 0,
+      directive: 'template',
+    }) as const;
+  const rent = {
+    spec: { start: '2024-01-01', amount: -200000, frequency: 'monthly' },
+  } as const;
+
+  function run(lines: ScheduleTemplate[], lastMonthBalance: number) {
+    return runSchedule(
+      lines,
+      '2024-08-01',
+      lastMonthBalance,
+      0,
+      lastMonthBalance,
+      0,
+      [],
+      defaultCategory,
+      defaultCurrency,
+    );
+  }
+
+  it.each([
+    ['holds it while it is due last month', '2024-07-30', 200000 + 10000],
+    ['uses the leftover once it links', '2024-08-30', 200000],
+    ['ignores a link that failed two months ago', '2024-06-30', 200000],
+  ])('%s', async (_, stored, toBudget) => {
+    mockSchedulesByName({
+      Rent: rent,
+      Insurance: {
+        spec: { start: '2024-07-30', amount: -10000, frequency: 'monthly' },
+        stored,
+      },
+    });
+
+    const result = await run([line('Rent'), line('Insurance')], 10000);
+
+    expect(result.to_budget).toBe(toBudget);
+  });
+
+  it('holds a [fixed] yearly bill in full', async () => {
+    mockSchedulesByName({
+      Rent: rent,
+      Fee: {
+        spec: { start: '2023-07-15', amount: -120000, frequency: 'yearly' },
+        stored: '2024-07-15',
+      },
+    });
+
+    const result = await run([line('Rent'), line('Fee', true)], 120000);
+
+    expect(result.to_budget).toBe(200000 + 10000);
+  });
+});
+
 describe('getScheduleReservationClaims', () => {
   const template_lines = [
     {
@@ -978,6 +1051,22 @@ describe('getScheduleReservationClaims', () => {
       });
     },
   );
+
+  it("reserves last month's unposted bill beside this month's", async () => {
+    mockSchedule(20240730, null, '2024-07-30');
+
+    const claims = await getScheduleReservationClaims(
+      template_lines,
+      '2024-08-01',
+      defaultCategory,
+      defaultCurrency,
+    );
+
+    expect(claims).toMatchObject([
+      { nextDate: '2024-08-30', target: 10000, monthsRemaining: 0 },
+      { nextDate: '2024-07-30', target: 10000, monthsRemaining: 0 },
+    ]);
+  });
 
   it('reports the fixed flag from the template', async () => {
     mockSchedule(null);

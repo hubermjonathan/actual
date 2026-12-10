@@ -61,6 +61,13 @@ If a bill posts and no transaction is linked to the schedule, the claim does
 not show as spent. It holds the full amount until the month ends, and then it
 moves to the next due date from the schedule's calendar.
 
+A bank can send a charge days after its date, so a bill that is due late in a
+month can arrive after the templates run for the next month. For all of that
+next month, a second claim with the old due date holds the full amount, and the
+templates leave that money in the category. The second claim ends when a
+transaction is linked to the schedule, or when you choose **Skip next scheduled
+date** on it. If neither happens, it ends with the month.
+
 A claim always holds its full amount, even when the balance is too small. If
 the balance cannot pay for every claim, the breakdown shows the difference as
 **Overspent** in place of Spare.
