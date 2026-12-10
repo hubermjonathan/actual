@@ -35,6 +35,8 @@ type ScheduleTemplateTarget = {
   completed: number;
   full: boolean;
   repeat: boolean;
+  stored_next_date: string | null;
+  late_target: number;
 };
 
 async function createScheduleList(
@@ -68,6 +70,10 @@ async function createScheduleList(
       continue;
     }
     const { id: sid, name: scheduleName, completed } = schedule;
+    const { data: stored } = await aqlQuery(
+      q('schedules').filter({ id: sid }).select('next_date'),
+    );
+    const stored_next_date: string | null = stored[0]?.next_date ?? null;
     const rule = await getRuleForSchedule(sid);
     const conditions = rule.serialize().conditions;
     const { date: dateConditions, amount: amountCondition } =
@@ -174,6 +180,13 @@ async function createScheduleList(
         full: template.full === null ? false : template.full,
         repeat: isRepeating,
         name: displayName,
+        stored_next_date,
+        late_target:
+          stored_next_date &&
+          monthUtils.getMonth(stored_next_date) ===
+            monthUtils.subMonths(current_month, 1)
+            ? target
+            : 0,
       });
       if (!completed) {
         if (isRepeating) {
@@ -346,16 +359,6 @@ async function hasLinkedPayment(
   return !!linked;
 }
 
-async function hasAdvancedPast(
-  scheduleId: string,
-  occurrence: string,
-): Promise<boolean> {
-  const { data } = await aqlQuery(
-    q('schedules').filter({ id: scheduleId }).select('next_date'),
-  );
-  return data[0]?.next_date != null && data[0].next_date > occurrence;
-}
-
 export async function getScheduleReservationClaims(
   template_lines: Template[],
   current_month: string,
@@ -399,7 +402,8 @@ export async function getScheduleReservationClaims(
           occurrence,
           monthStart,
           monthEnd,
-        )) || (await hasAdvancedPast(c.scheduleId, occurrence));
+        )) ||
+        (c.stored_next_date != null && c.stored_next_date > occurrence);
       nextDate = paid
         ? (getOccurrenceOnOrAfter(
             dateConditions,
@@ -424,6 +428,17 @@ export async function getScheduleReservationClaims(
       fixed: !!c.template.fixed,
       settledThisMonth,
     });
+    if (c.late_target) {
+      claims.push({
+        name: c.name,
+        target: c.late_target,
+        nextDate: c.stored_next_date,
+        monthlyRate: c.late_target,
+        monthsRemaining: 0,
+        fixed: !!c.template.fixed,
+        settledThisMonth: false,
+      });
+    }
   }
 
   return claims;
@@ -493,7 +508,8 @@ export async function runSchedule(
       0,
     ),
   );
-  const poolBalance = last_month_balance - fixedHeld;
+  const lateHeld = t.t.reduce((sum, c) => sum + c.late_target, 0);
+  const poolBalance = last_month_balance - fixedHeld - lateHeld;
 
   const numSubMonthly = t.t.filter(isSubMonthly).length;
   const totalPayMonthOf = getPayMonthOfTotal(t_payMonthOf);
